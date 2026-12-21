@@ -91,8 +91,13 @@ jobs:
       - name: Install Android SDK packages
         shell: bash
         run: |
-          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +e
+          yes | "$SDKMANAGER" --licenses
+          LICENSE_STATUS=$?
+          set -e
+          echo "License acceptance command finished with status $LICENSE_STATUS; continuing to install required SDK packages."
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Prepare release signing key
         shell: bash
