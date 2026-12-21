@@ -1,6 +1,8 @@
 name: Build Toffee Play Android APK
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -81,12 +83,14 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Create one-time release signing key
+        shell: bash
         run: |
-          keytool -genkeypair -v -keystore "$RUNNER_TEMP/toffee-release.jks" -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 -alias toffee_release -storepass "${{ secrets.GITHUB_TOKEN }}" -keypass "${{ secrets.GITHUB_TOKEN }}" -dname "CN=Toffee Play,O=Personal,C=BD"
+          PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/toffee-release.jks" -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 -alias toffee_release -storepass "$PASS" -keypass "$PASS" -dname "CN=Toffee Play,O=Personal,C=BD"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/toffee-release.jks" >> "$GITHUB_ENV"
-          echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.GITHUB_TOKEN }}" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_ALIAS=toffee_release" >> "$GITHUB_ENV"
-          echo "ANDROID_KEY_PASSWORD=${{ secrets.GITHUB_TOKEN }}" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
 
       - name: Build release APK
         run: gradle assembleRelease --no-daemon
