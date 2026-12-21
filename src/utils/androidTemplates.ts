@@ -498,7 +498,7 @@ object SyncManager {
     }
 
     fun parseM3u(text: String, startNum: Int): List<ChannelItem> {
-        val lines = text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n")
+        val lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         val list = mutableListOf<ChannelItem>()
         var pendingTitle = ""
         var pendingGroup = "Live TV"
