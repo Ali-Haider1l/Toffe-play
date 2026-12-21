@@ -18,7 +18,8 @@ for (const item of required) {
   if (!paths.has(item)) throw new Error('Missing generated Android project file: ' + item);
 }
 const syncSource = files.find((file) => file.path === 'SyncManager.kt')?.content ?? '';
-const expectedM3uLine = String.raw`val lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")`;
+const slash = String.fromCharCode(92);
+const expectedM3uLine = 'val lines = text.replace("' + slash + 'r' + slash + 'n", "' + slash + 'n").replace("' + slash + 'r", "' + slash + 'n").split("' + slash + 'n")';
 if (!syncSource.includes(expectedM3uLine)) {
   throw new Error('Android M3U parser must normalize CRLF and LF line endings before splitting.');
 }
