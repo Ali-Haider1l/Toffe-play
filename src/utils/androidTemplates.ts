@@ -178,7 +178,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
 }
 `;
 
@@ -498,7 +497,7 @@ object SyncManager {
     }
 
     fun parseM3u(text: String, startNum: Int): List<ChannelItem> {
-        val lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        val lines = text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n")
         val list = mutableListOf<ChannelItem>()
         var pendingTitle = ""
         var pendingGroup = "Live TV"
@@ -1226,9 +1225,14 @@ class PlayerActivity : AppCompatActivity() {
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
 
-# OkHttp & Kotlin Coroutines
+# OkHttp & Kotlin Coroutines (prevent R8 missing-class errors for optional TLS providers)
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn java.lang.invoke.**
+-dontwarn javax.annotation.**
 -keepattributes Signature, InnerClasses, EnclosingMethod
 -keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
 -keep class kotlin.Metadata { *; }
@@ -1255,6 +1259,7 @@ permissions:
 jobs:
   release-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -1263,21 +1268,28 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
-      - name: Setup Gradle 8.10
+      - name: Setup Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.10
+          gradle-version: "8.10.2"
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Prepare Release Keystore
+        shell: bash
         env:
           KEYSTORE_BASE64: \${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: \${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: \${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: \${{ secrets.KEY_PASSWORD }}
         run: |
-          KEYSTORE_PATH="$GITHUB_WORKSPACE/app/release.jks"
+          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
             echo "Using permanent release keystore from GitHub Secrets."
             echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
@@ -1287,7 +1299,7 @@ jobs:
             echo "ANDROID_KEY_PASSWORD=\${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
           else
             echo "No keystore secrets found — generating a fresh release signing key for this build."
-            TEMP_PASS="rel_$(date +%s)_key"
+            TEMP_PASS="$(openssl rand -hex 24)"
             keytool -genkeypair -v -keystore "$KEYSTORE_PATH" -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 -alias toffee_release -storepass "$TEMP_PASS" -keypass "$TEMP_PASS" -dname "CN=${title.replace(/"/g, '')},O=Personal,C=BD"
             echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
             echo "ANDROID_KEYSTORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
@@ -1296,13 +1308,15 @@ jobs:
           fi
 
       - name: Build Signed Release APK
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Verify APK Signature
+        shell: bash
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
           ls -lh "$APK"
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
           if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify --verbose "$APK"; fi
 
       - name: Upload Signed Release APK Artifact
@@ -1310,6 +1324,7 @@ jobs:
         with:
           name: ${pkg.replace(/\./g, '-')}-release-apk-v${verName}
           path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
 
       - name: Publish GitHub Release on Tag Push
         if: startsWith(github.ref, 'refs/tags/v')

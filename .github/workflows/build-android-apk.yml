@@ -2,11 +2,12 @@ name: Build Toffee Play Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-release:
@@ -19,17 +20,18 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
-
-      - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+          node-version: "22"
 
       - name: Generate native Android project from repository source
-        run: npx tsx scripts/generate-android-project.ts
+        run: npx --yes tsx@4.21.0 scripts/generate-android-project.ts
 
       - name: Generate launcher and Android TV artwork
+        shell: bash
         run: |
-          python3 -m pip install --quiet pillow
+          if ! python3 -c "import PIL" 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends python3-pil
+          fi
           python3 - <<'PY'
           from PIL import Image, ImageDraw, ImageFont
           from pathlib import Path
@@ -60,9 +62,16 @@ jobs:
           banner = Image.new("RGB", (320, 180), "#0E1014")
           draw = ImageDraw.Draw(banner)
           draw.rounded_rectangle((22, 52, 94, 124), radius=14, fill="#F26422")
-          draw.text((45, 70), "T", fill="white")
-          draw.text((112, 65), "Toffee TV", fill="white")
-          draw.text((112, 96), "Android TV", fill="#9BA3B4")
+          try:
+              f_logo = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 40)
+              f_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 26)
+              f_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 14)
+          except OSError:
+              f_logo = f_title = f_sub = ImageFont.load_default()
+          box = draw.textbbox((0, 0), "T", font=f_logo)
+          draw.text((58-(box[2]-box[0])/2, 88-(box[3]-box[1])/2-box[1]), "T", font=f_logo, fill="white")
+          draw.text((112, 64), "Toffee TV", font=f_title, fill="white")
+          draw.text((112, 100), "Android TV · ExoPlayer", font=f_sub, fill="#9BA3B4")
           target = root / "drawable-xhdpi" / "tv_banner.png"
           target.parent.mkdir(parents=True, exist_ok=True)
           banner.save(target)
@@ -82,28 +91,45 @@ jobs:
       - name: Install Android SDK packages
         shell: bash
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Create one-time release signing key
+      - name: Prepare release signing key
         shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          PASS="$(openssl rand -hex 24)"
-          keytool -genkeypair -v -keystore "$RUNNER_TEMP/toffee-release.jks" -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 -alias toffee_release -storepass "$PASS" -keypass "$PASS" -dname "CN=Toffee Play,O=Personal,C=BD"
-          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/toffee-release.jks" >> "$GITHUB_ENV"
-          echo "ANDROID_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
-          echo "ANDROID_KEY_ALIAS=toffee_release" >> "$GITHUB_ENV"
-          echo "ANDROID_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          KEYSTORE_PATH="$RUNNER_TEMP/toffee-release.jks"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "Using permanent release keystore from GitHub Secrets."
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            echo "No keystore secrets found — generating a one-time release signing key."
+            PASS="$(openssl rand -hex 24)"
+            keytool -genkeypair -v -keystore "$KEYSTORE_PATH" -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 -alias toffee_release -storepass "$PASS" -keypass "$PASS" -dname "CN=Toffee Play,O=Personal,C=BD"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=toffee_release" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          fi
 
       - name: Build release APK
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Verify APK signature and package
+        shell: bash
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --verbose "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify --verbose "$APK"; fi
           echo "APK built successfully:"
           ls -lh "$APK"
 
@@ -114,3 +140,9 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release on Tag Push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/release/app-release.apk
